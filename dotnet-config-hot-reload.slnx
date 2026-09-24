@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/dotnet-config-hot-reload/">
+    <Project Path="src/dotnet-config-hot-reload/ConfigHotReload.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/dotnet-config-hot-reload.Tests/">
+    <Project Path="tests/dotnet-config-hot-reload.Tests/ConfigHotReload.Tests.csproj" />
+  </Folder>
+</Solution>
