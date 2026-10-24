@@ -24,13 +24,10 @@ public static class ConfigDiffEngine
     /// <returns>
     /// The changed properties ordered by <see cref="ConfigPropertyChange.Path"/> (ordinal), or an empty list when nothing changed.
     /// </returns>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxDepth"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxDepth"/> is less than 1.</exception>
     public static IReadOnlyList<ConfigPropertyChange> Diff<TOptions>(TOptions? previous, TOptions? current, int maxDepth) where TOptions : class
     {
-        if (maxDepth < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxDepth), maxDepth, "Max depth cannot be negative.");
-        }
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxDepth, 1);
 
         var changes = new List<ConfigPropertyChange>();
         CompareObjects(string.Empty, previous, current, typeof(TOptions), pathDepth: 0, maxDepth, changes);

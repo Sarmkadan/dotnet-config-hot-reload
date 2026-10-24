@@ -48,8 +48,14 @@ public static class ConfigChangeSetFormatter
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="change"/> is null.</exception>
     public static IEnumerable<string> FormatLines<TOptions>(ConfigChangeSet<TOptions> change) where TOptions : class
     {
+        // Not an iterator itself, so the null check runs at call time rather than on first enumeration.
         ArgumentNullException.ThrowIfNull(change);
 
+        return FormatLinesCore(change);
+    }
+
+    private static IEnumerable<string> FormatLinesCore<TOptions>(ConfigChangeSet<TOptions> change) where TOptions : class
+    {
         string prefix = FormattableString.Invariant($"v{change.Version} ");
 
         foreach (ConfigPropertyChange property in change.Changes)

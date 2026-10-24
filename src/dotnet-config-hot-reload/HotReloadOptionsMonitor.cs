@@ -31,13 +31,15 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     /// <param name="section">The configuration section to bind.</param>
     /// <param name="settings">Reload tunables; defaults are used when <c>null</c>.</param>
     /// <param name="validator">Optional validator applied to every candidate before promotion.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="section"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="settings"/> violates an invariant, e.g. <c>MaxDiffDepth</c> is less than 1.</exception>
     public HotReloadOptionsMonitor(
         IConfiguration section,
         HotReloadSettings? settings = null,
         IConfigValidator<TOptions>? validator = null)
     {
         _section = section ?? throw new ArgumentNullException(nameof(section));
-        _settings = settings ?? new HotReloadSettings();
+        _settings = (settings ?? new HotReloadSettings()).Validate();
         _validator = validator;
         _snapshot = LoadInitial();
 
