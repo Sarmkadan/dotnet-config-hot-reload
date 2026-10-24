@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Primitives;
 
 namespace ConfigHotReload;
 
@@ -17,6 +18,8 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     private readonly object _subscribersLock = new();
     private readonly List<ChangeSubscription<TOptions>> _subscribers = new();
     private readonly object _reloadLock = new();
+    private readonly DebounceScheduler _debounce;
+    private readonly IDisposable _reloadTokenRegistration;
 
     // Single source for CurrentValue, Version and LastReloadedAt: one read yields one consistent snapshot.
     private volatile ConfigSnapshot<TOptions> _snapshot;
@@ -37,7 +40,17 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
         _settings = settings ?? new HotReloadSettings();
         _validator = validator;
         _snapshot = LoadInitial();
+
+        _debounce = new DebounceScheduler(_settings.Debounce, ct => ReloadAsync(ct), OnDebouncedReloadFailed);
+        _reloadTokenRegistration = ChangeToken.OnChange(() => _section.GetReloadToken(), OnTokenFired);
     }
+
+    /// <summary>
+    /// Raised when a debounced reload fails, for example when the validator rejects the candidate and
+    /// <see cref="HotReloadSettings.KeepLastGoodOnValidationFailure"/> is <c>false</c>, or when binding throws.
+    /// The exception is not rethrown; the previous snapshot stays active.
+    /// </summary>
+    public event EventHandler<Exception>? ReloadFailed;
 
     /// <inheritdoc />
     public TOptions CurrentValue => _snapshot.Value;
@@ -148,6 +161,33 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     }
 
     /// <summary>
+    /// Completes when no debounced reload is pending or running. Manual <see cref="ReloadAsync"/> calls are not
+    /// tracked, because they are not debounced. Intended for tests and shutdown sequencing.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the wait. The debounced reload itself is not cancelled.</param>
+    public Task WaitForPendingReloadAsync(CancellationToken cancellationToken = default) =>
+        _debounce.WaitForIdleAsync(cancellationToken);
+
+    /// <summary>
+    /// Reload-token callback. Only restarts the debounce window; the reload itself runs later on the scheduler.
+    /// </summary>
+    private void OnTokenFired() => _debounce.Trigger();
+
+    /// <summary>
+    /// Routes a failure from the debounced path to <see cref="ReloadFailed"/>, so it cannot crash the process.
+    /// </summary>
+    private void OnDebouncedReloadFailed(Exception exception)
+    {
+        // A reload that was already running when Dispose was called may hit the disposed check. That is expected.
+        if (_disposed && exception is ObjectDisposedException)
+        {
+            return;
+        }
+
+        ReloadFailed?.Invoke(this, exception);
+    }
+
+    /// <summary>
     /// Runs bind, validate, diff and swap under <see cref="_reloadLock"/>. Returns the change set to publish,
     /// or <c>null</c> when the candidate was rejected or was a suppressed no-op.
     /// </summary>
@@ -203,6 +243,9 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
         {
             _disposed = true;
         }
+
+        _reloadTokenRegistration.Dispose();
+        _debounce.Dispose();
 
         lock (_subscribersLock)
         {

@@ -14,9 +14,13 @@ internal sealed class DebounceScheduler : IDisposable
     private readonly object _gate = new();
     private readonly Timer _timer;
 
+    private bool _armed;
     private bool _running;
     private bool _rerunRequested;
     private bool _disposed;
+
+    // Completed exactly when nothing is armed, running or queued. Replaced with a fresh source when work appears.
+    private TaskCompletionSource _idle;
 
     /// <summary>
     /// Initializes a new scheduler.
@@ -37,6 +41,9 @@ internal sealed class DebounceScheduler : IDisposable
         _action = action ?? throw new ArgumentNullException(nameof(action));
         _onError = onError;
         _timer = new Timer(OnTimer, null, Timeout.Infinite, Timeout.Infinite);
+
+        _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _idle.SetResult();
     }
 
     /// <summary>
@@ -52,8 +59,26 @@ internal sealed class DebounceScheduler : IDisposable
                 return;
             }
 
+            _armed = true;
+            RefreshIdleLocked();
             _timer.Change(_window, Timeout.InfiniteTimeSpan);
         }
+    }
+
+    /// <summary>
+    /// Completes when no run is armed, in progress or queued. Already complete when idle.
+    /// After <see cref="Dispose"/> it completes immediately, even if an action is still running.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the wait without affecting the scheduler.</param>
+    public Task WaitForIdleAsync(CancellationToken cancellationToken = default)
+    {
+        Task idle;
+        lock (_gate)
+        {
+            idle = _idle.Task;
+        }
+
+        return idle.WaitAsync(cancellationToken);
     }
 
     /// <summary>
@@ -69,7 +94,9 @@ internal sealed class DebounceScheduler : IDisposable
             }
 
             _disposed = true;
+            _armed = false;
             _timer.Dispose();
+            RefreshIdleLocked();
         }
 
         _cts.Cancel();
@@ -85,14 +112,18 @@ internal sealed class DebounceScheduler : IDisposable
                 return;
             }
 
+            _armed = false;
+
             if (_running)
             {
                 // Defer until the in-flight run completes; RunAsync re-arms the window then.
                 _rerunRequested = true;
+                RefreshIdleLocked();
                 return;
             }
 
             _running = true;
+            RefreshIdleLocked();
         }
 
         _ = RunAsync();
@@ -121,9 +152,29 @@ internal sealed class DebounceScheduler : IDisposable
                 if (_rerunRequested && !_disposed)
                 {
                     _rerunRequested = false;
+                    _armed = true;
                     _timer.Change(_window, Timeout.InfiniteTimeSpan);
                 }
+
+                RefreshIdleLocked();
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps <see cref="_idle"/> in step with the scheduler state. Must be called while holding <see cref="_gate"/>.
+    /// </summary>
+    private void RefreshIdleLocked()
+    {
+        bool busy = !_disposed && (_armed || _running || _rerunRequested);
+
+        if (!busy)
+        {
+            _idle.TrySetResult();
+        }
+        else if (_idle.Task.IsCompleted)
+        {
+            _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 }

@@ -203,6 +203,64 @@ public class HotReloadOptionsMonitorReloadTests
     }
 
     [Fact]
+    public async Task ReloadToken_FiresDebouncedReload()
+    {
+        var config = new MutableConfig();
+        var settings = new HotReloadSettings { Debounce = TimeSpan.FromMilliseconds(10) };
+        using var monitor = Create(config, settings);
+
+        config.Set("Name", "beta");
+        await monitor.WaitForPendingReloadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, monitor.Version);
+        Assert.Equal("beta", monitor.CurrentValue.Name);
+    }
+
+    [Fact]
+    public async Task ReloadToken_DebouncedValidationFailure_RaisesReloadFailedWithoutThrowing()
+    {
+        var config = new MutableConfig();
+        var settings = new HotReloadSettings
+        {
+            Debounce = TimeSpan.FromMilliseconds(10),
+            KeepLastGoodOnValidationFailure = false,
+        };
+        using var monitor = Create(config, settings, new RejectingValidator());
+        Exception? failure = null;
+        monitor.ReloadFailed += (_, ex) => failure = ex;
+
+        config.Set("Size", "-5");
+        await monitor.WaitForPendingReloadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsType<InvalidOperationException>(failure);
+        Assert.Equal(1, monitor.Version);
+        Assert.Equal(1, monitor.CurrentValue.Size);
+    }
+
+    [Fact]
+    public async Task ReloadAsync_BypassesDebounce()
+    {
+        var config = new MutableConfig();
+        var settings = new HotReloadSettings { Debounce = TimeSpan.FromHours(1) };
+        using var monitor = Create(config, settings);
+
+        config.Set("Name", "beta");
+        ConfigChangeSet<AppOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(2, monitor.Version);
+        Assert.Equal("beta", monitor.CurrentValue.Name);
+    }
+
+    [Fact]
+    public async Task WaitForPendingReload_CompletesImmediatelyWhenNothingIsPending()
+    {
+        using var monitor = Create(new MutableConfig());
+
+        await monitor.WaitForPendingReloadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public void Dispose_IsIdempotent()
     {
         var monitor = Create(new MutableConfig());
