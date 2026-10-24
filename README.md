@@ -150,6 +150,150 @@ The initial load has no last-good value to fall back to. An invalid configuratio
 `InvalidOperationException` from the `HotReloadOptionsMonitor<TOptions>` constructor, regardless of
 `KeepLastGoodOnValidationFailure`.
 
+## Change notifications
+
+### Subscribing
+
+`OnChange` registers a callback that receives a `ConfigChangeSet<TOptions>` after every successful reload that
+produces an observable change. Disposing the returned subscription unregisters the callback. Disposing it more than
+once is harmless. After the monitor itself is disposed, `OnChange` throws `ObjectDisposedException`.
+
+```csharp
+using ConfigHotReload;
+
+IConfigChangeNotifier<DatabaseOptions> notifier = monitor;
+
+using IDisposable subscription = notifier.OnChange(change =>
+{
+    Console.WriteLine($"v{change.Version} at {change.Timestamp:O}: {change.Changes.Count} change(s)");
+});
+```
+
+A throwing subscriber does not stop the others. The new snapshot is already active when the exception surfaces: a
+manual `ReloadAsync` call throws an `AggregateException` containing the subscriber failures, and a debounced reload
+raises `ReloadFailed` instead.
+
+### Change set shape
+
+`ConfigChangeSet<TOptions>` is a record with these members:
+
+| Member     | Meaning                                                                          |
+|------------|----------------------------------------------------------------------------------|
+| `Previous` | The snapshot that was active before the reload.                                  |
+| `Current`  | The snapshot that is active after the reload.                                    |
+| `Version`  | The version assigned to `Current`. It starts at 1 and increases by one per reload. |
+| `Changes`  | The property-level differences, sorted by `Path` (ordinal).                      |
+| `Timestamp`| The UTC time the swap was committed.                                             |
+
+Each `ConfigPropertyChange` has a `Path`, an `OldValue` and a `NewValue`. Paths are relative to the options root, not
+to the configuration section being bound, and nested properties are joined with dots. Elements of a collection are
+addressed by index, so `Hosts[0]` is the first host. Elements that exist on only one side are reported whole, with
+`null` on the missing side.
+
+```csharp
+foreach (ConfigPropertyChange c in change.Changes)
+{
+    // Pool.MaxSize: 10 -> 20
+    // Hosts[0]: db1 -> db2
+    Console.WriteLine($"{c.Path}: {c.OldValue} -> {c.NewValue}");
+}
+```
+
+### Masking secrets
+
+`HotReloadSettings.SensitivePaths` lists paths whose values are hidden in `Changes`. Matching is case-insensitive, and
+an entry takes one of three forms:
+
+- **Exact path:** `ConnectionString` masks only that property.
+- **Parent prefix:** `Credentials` masks `Credentials` and every path beneath it, such as `Credentials.Password` or
+  `Credentials.Keys[0]`.
+- **Wildcard:** `Tokens.*` masks the descendants of `Tokens`, such as `Tokens.Primary`, but not `Tokens` itself.
+
+```csharp
+var settings = new HotReloadSettings();
+settings.SensitivePaths.Add("ConnectionString");
+settings.SensitivePaths.Add("Credentials");
+settings.SensitivePaths.Add("Tokens.*");
+
+var monitor = new HotReloadOptionsMonitor<DatabaseOptions>(config.GetSection("Database"), settings);
+```
+
+With that configuration, a changed connection string is reported as masked values:
+
+```csharp
+foreach (ConfigPropertyChange c in change.Changes)
+{
+    // ConnectionString: *** -> ***
+    Console.WriteLine($"{c.Path}: {c.OldValue} -> {c.NewValue}");
+}
+```
+
+Masking replaces non-null values with `***` and keeps `null` as `null`, so an added or removed secret is still visible.
+Masking applies only to `Changes`. `Previous` and `Current` hold the real values, so do not log them.
+
+### Tuning reloads
+
+- `Debounce` (default 250 ms, allowed range 0 to 5 minutes) sets the quiet period that must pass after the last
+  file-change token before a reload runs. Raise it if your editor saves in bursts.
+- `SuppressNoOpReloads` (default `true`) controls reloads with no diff. When `true`, they neither bump `Version` nor
+  notify subscribers. When `false`, `Version` still increases and subscribers receive a change set with an empty
+  `Changes` list.
+
+```csharp
+var settings = new HotReloadSettings
+{
+    Debounce = TimeSpan.FromMilliseconds(500),
+    SuppressNoOpReloads = true,
+};
+```
+
+Setting `Debounce` outside its range throws `ArgumentOutOfRangeException`.
+
+### Forcing a reload
+
+`ReloadAsync` reloads immediately, bypassing the debounce window. It publishes the change set to subscribers before
+it returns. It returns `null` when nothing changed or when the validator rejected the candidate and
+`KeepLastGoodOnValidationFailure` is `true`. Compare `Version` before and after the call if you need to tell those
+apart.
+
+```csharp
+ConfigChangeSet<DatabaseOptions>? change = await monitor.ReloadAsync();
+```
+
+### Formatting for logs
+
+`ConfigChangeSetFormatter.Format` renders a whole reload as a multi-line report. It starts with a header such as
+`Config reloaded to v3 at <timestamp> (1 change(s))`, followed by one line per change such as `v3 Pool.MaxSize: 10 -> 20`.
+Strings are wrapped in double quotes and `null` is shown as `<null>`. A masked value is therefore rendered as `"***"`.
+`FormatLines` returns the per-change lines without the header, and `Describe` renders a single `ConfigPropertyChange`.
+
+```csharp
+monitor.OnChange(change => logger.LogInformation("{Report}", ConfigChangeSetFormatter.Format(change)));
+```
+
+### Using `IOptionsMonitor<T>`
+
+When existing code expects `IOptionsMonitor<T>`, wrap the monitor in `HotReloadOptionsMonitorAdapter<T>`. It
+forwards `CurrentValue` and `OnChange` to the monitor and exposes the same validated, atomically swapped snapshots.
+The adapter supports only the default options name. `Get` with any other name throws `NotSupportedException`. Its
+`OnChange` listener receives only the new options instance, not the diff.
+
+```csharp
+using Microsoft.Extensions.Options;
+using ConfigHotReload;
+
+IOptionsMonitor<DatabaseOptions> options = new HotReloadOptionsMonitorAdapter<DatabaseOptions>(monitor);
+```
+
+## Thread-safety
+
+Each reload binds, validates, diffs and swaps under a single lock, so reloads are serialized and every diff is taken
+against the snapshot it replaces. The active state lives in one immutable `ConfigSnapshot` held in a volatile field, so
+a single read of `CurrentValue`, `Version` or `LastReloadedAt` never sees a half-applied configuration. Reading two of
+these properties in sequence makes two separate reads, so a swap can land between them; take matching values from one
+`ConfigChangeSet` instead. Subscribers run on the thread that performed the reload (the caller of `ReloadAsync`, or a
+thread-pool thread for a debounced reload) and outside the reload lock, so a callback may call back into the monitor.
+
 ## Installation
 
 ```
