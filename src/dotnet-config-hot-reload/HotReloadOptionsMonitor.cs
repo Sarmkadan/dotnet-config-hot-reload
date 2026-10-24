@@ -14,6 +14,8 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     private readonly IConfiguration _section;
     private readonly IConfigValidator<TOptions>? _validator;
     private readonly HotReloadSettings _settings;
+    private readonly object _subscribersLock = new();
+    private readonly List<ChangeSubscription<TOptions>> _subscribers = new();
 
     /// <summary>
     /// Creates a monitor bound to <paramref name="section"/>.
@@ -44,7 +46,54 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     public IDisposable OnChange(Action<ConfigChangeSet<TOptions>> onChange)
     {
         ArgumentNullException.ThrowIfNull(onChange);
-        throw new NotImplementedException();
+
+        var subscription = new ChangeSubscription<TOptions>(onChange, Unregister);
+        lock (_subscribersLock)
+        {
+            _subscribers.Add(subscription);
+        }
+
+        return subscription;
+    }
+
+    private void Unregister(ChangeSubscription<TOptions> subscription)
+    {
+        lock (_subscribersLock)
+        {
+            _subscribers.Remove(subscription);
+        }
+    }
+
+    /// <summary>
+    /// Notifies every current subscriber of <paramref name="change"/>. A throwing subscriber does not stop the
+    /// others; all failures are collected and rethrown as one <see cref="AggregateException"/> afterwards.
+    /// </summary>
+    private void Publish(ConfigChangeSet<TOptions> change)
+    {
+        ChangeSubscription<TOptions>[] snapshot;
+        lock (_subscribersLock)
+        {
+            snapshot = _subscribers.ToArray();
+        }
+
+        List<Exception>? errors = null;
+        foreach (var subscription in snapshot)
+        {
+            try
+            {
+                subscription.Invoke(change);
+            }
+            catch (Exception ex)
+            {
+                errors ??= new List<Exception>();
+                errors.Add(ex);
+            }
+        }
+
+        if (errors is not null)
+        {
+            throw new AggregateException("One or more OnChange subscribers threw an exception.", errors);
+        }
     }
 
     /// <inheritdoc />
