@@ -17,6 +17,9 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     private readonly object _subscribersLock = new();
     private readonly List<ChangeSubscription<TOptions>> _subscribers = new();
 
+    // Single source for CurrentValue, Version and LastReloadedAt: one read yields one consistent snapshot.
+    private volatile ConfigSnapshot<TOptions> _snapshot;
+
     /// <summary>
     /// Creates a monitor bound to <paramref name="section"/>.
     /// </summary>
@@ -31,16 +34,35 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
         _section = section ?? throw new ArgumentNullException(nameof(section));
         _settings = settings ?? new HotReloadSettings();
         _validator = validator;
+        _snapshot = LoadInitial();
     }
 
     /// <inheritdoc />
-    public TOptions CurrentValue => throw new NotImplementedException();
+    public TOptions CurrentValue => _snapshot.Value;
 
     /// <inheritdoc />
-    public long Version => throw new NotImplementedException();
+    public long Version => _snapshot.Version;
 
     /// <inheritdoc />
-    public DateTimeOffset LastReloadedAt => throw new NotImplementedException();
+    public DateTimeOffset LastReloadedAt => _snapshot.Timestamp;
+
+    /// <summary>
+    /// Binds the first snapshot. There is no last-good value to fall back to, so an invalid candidate is fatal.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when the validator rejects the initial candidate.</exception>
+    private ConfigSnapshot<TOptions> LoadInitial()
+    {
+        TOptions candidate = _section.Get<TOptions>() ?? new TOptions();
+
+        ConfigValidationResult? result = _validator?.Validate(candidate, null);
+        if (result is { IsValid: false })
+        {
+            throw new InvalidOperationException(
+                "Initial configuration is invalid: " + string.Join("; ", result.Errors));
+        }
+
+        return ConfigSnapshot<TOptions>.Initial(candidate, DateTimeOffset.UtcNow);
+    }
 
     /// <inheritdoc />
     public IDisposable OnChange(Action<ConfigChangeSet<TOptions>> onChange)
