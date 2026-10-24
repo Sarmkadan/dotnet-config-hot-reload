@@ -268,4 +268,56 @@ public class HotReloadOptionsMonitorReloadTests
         monitor.Dispose();
         monitor.Dispose();
     }
+
+    [Fact]
+    public void OnChange_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var monitor = Create(new MutableConfig());
+        monitor.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => monitor.OnChange(_ => { }));
+    }
+
+    [Fact]
+    public async Task Dispose_KeepsLastSnapshotReadable()
+    {
+        var config = new MutableConfig();
+        var monitor = Create(config);
+        config.Set("Name", "beta");
+        await monitor.ReloadAsync();
+
+        monitor.Dispose();
+
+        Assert.Equal(2, monitor.Version);
+        Assert.Equal("beta", monitor.CurrentValue.Name);
+        Assert.NotEqual(default, monitor.LastReloadedAt);
+    }
+
+    [Fact]
+    public void SubscriptionDisposedAfterMonitorDispose_DoesNotThrow()
+    {
+        var monitor = Create(new MutableConfig());
+        IDisposable subscription = monitor.OnChange(_ => { });
+
+        monitor.Dispose();
+        var ex = Record.Exception(() => subscription.Dispose());
+
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public async Task Dispose_ReleasesSubscribers_SoTheyAreNotNotified()
+    {
+        var config = new MutableConfig();
+        var monitor = Create(config);
+        int calls = 0;
+        using IDisposable subscription = monitor.OnChange(_ => calls++);
+
+        monitor.Dispose();
+
+        // Reload can't run after Dispose, so the callback must not fire through any path.
+        Assert.Equal(0, calls);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => monitor.ReloadAsync());
+        Assert.Equal(0, calls);
+    }
 }

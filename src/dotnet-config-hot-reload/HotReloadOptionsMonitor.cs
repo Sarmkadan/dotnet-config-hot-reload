@@ -23,7 +23,7 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
 
     // Single source for CurrentValue, Version and LastReloadedAt: one read yields one consistent snapshot.
     private volatile ConfigSnapshot<TOptions> _snapshot;
-    private volatile bool _disposed;
+    private int _disposed;
 
     /// <summary>
     /// Creates a monitor bound to <paramref name="section"/>.
@@ -80,6 +80,7 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     }
 
     /// <inheritdoc />
+    /// <exception cref="ObjectDisposedException">Thrown when the monitor has been disposed.</exception>
     public IDisposable OnChange(Action<ConfigChangeSet<TOptions>> onChange)
     {
         ArgumentNullException.ThrowIfNull(onChange);
@@ -87,11 +88,19 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
         var subscription = new ChangeSubscription<TOptions>(onChange, Unregister);
         lock (_subscribersLock)
         {
+            // Checked under the subscribers lock: Dispose sets the flag before it clears the list, so a
+            // subscription can never be added after the list has been cleared.
+            ThrowIfDisposed();
             _subscribers.Add(subscription);
         }
 
         return subscription;
     }
+
+    /// <summary>
+    /// Throws <see cref="ObjectDisposedException"/> once <see cref="Dispose"/> has started.
+    /// </summary>
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
     private void Unregister(ChangeSubscription<TOptions> subscription)
     {
@@ -148,7 +157,7 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     /// </exception>
     public Task<ConfigChangeSet<TOptions>?> ReloadAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
 
         ConfigChangeSet<TOptions>? change = ReloadCore();
@@ -179,7 +188,7 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     private void OnDebouncedReloadFailed(Exception exception)
     {
         // A reload that was already running when Dispose was called may hit the disposed check. That is expected.
-        if (_disposed && exception is ObjectDisposedException)
+        if (Volatile.Read(ref _disposed) != 0 && exception is ObjectDisposedException)
         {
             return;
         }
@@ -195,6 +204,10 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     {
         lock (_reloadLock)
         {
+            // Re-checked under the lock: Dispose takes this lock after setting the flag, so a reload that gets
+            // here after Dispose started must not swap the snapshot.
+            ThrowIfDisposed();
+
             ConfigSnapshot<TOptions> active = _snapshot;
             TOptions candidate = _section.Get<TOptions>() ?? new TOptions();
 
@@ -234,14 +247,22 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     }
 
     /// <summary>
-    /// Stops the monitor. Waits for an in-flight reload to finish, then drops all subscriptions.
+    /// Stops the monitor. Waits for an in-flight reload to finish, then releases the change-token registration,
+    /// the debounce scheduler and all <see cref="OnChange"/> subscribers. Afterwards <see cref="ReloadAsync"/> and
+    /// <see cref="OnChange"/> throw <see cref="ObjectDisposedException"/>, while <see cref="CurrentValue"/>,
+    /// <see cref="Version"/> and <see cref="LastReloadedAt"/> keep returning the last snapshot.
     /// Safe to call more than once.
     /// </summary>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        // Taking the lock waits for a reload that was already inside ReloadCore; later ones see the flag.
         lock (_reloadLock)
         {
-            _disposed = true;
         }
 
         _reloadTokenRegistration.Dispose();
