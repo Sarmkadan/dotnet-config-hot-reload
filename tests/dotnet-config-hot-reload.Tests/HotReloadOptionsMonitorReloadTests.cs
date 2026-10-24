@@ -241,7 +241,7 @@ public class HotReloadOptionsMonitorReloadTests
     public async Task ReloadAsync_BypassesDebounce()
     {
         var config = new MutableConfig();
-        var settings = new HotReloadSettings { Debounce = TimeSpan.FromHours(1) };
+        var settings = new HotReloadSettings { Debounce = TimeSpan.FromMinutes(5) };
         using var monitor = Create(config, settings);
 
         config.Set("Name", "beta");
