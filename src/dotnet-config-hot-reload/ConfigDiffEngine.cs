@@ -16,9 +16,10 @@ public static class ConfigDiffEngine
     /// <param name="previous">The previous options instance, or <c>null</c>.</param>
     /// <param name="current">The current options instance, or <c>null</c>.</param>
     /// <param name="maxDepth">
-    /// How many levels of nested objects to descend into. Each nested object (including a collection element that is an object)
-    /// counts as one level. Objects beyond this depth are compared as leaf values using <see cref="object.Equals(object?)"/>,
-    /// falling back to <see cref="object.ToString"/> when the type overrides it.
+    /// The maximum number of dotted path segments at which an object is still expanded. A nested object whose path already has
+    /// <paramref name="maxDepth"/> segments is compared as a leaf value using <see cref="object.Equals(object?)"/>, falling back to
+    /// <see cref="object.ToString"/> when the type overrides it. With <c>1</c>, only top-level properties are reported and
+    /// <c>Pool</c> is a single leaf. Collection indices do not add a level.
     /// </param>
     /// <returns>
     /// The changed properties ordered by <see cref="ConfigPropertyChange.Path"/> (ordinal), or an empty list when nothing changed.
@@ -32,12 +33,13 @@ public static class ConfigDiffEngine
         }
 
         var changes = new List<ConfigPropertyChange>();
-        CompareObjects(string.Empty, previous, current, typeof(TOptions), depth: 0, maxDepth, changes);
+        CompareObjects(string.Empty, previous, current, typeof(TOptions), pathDepth: 0, maxDepth, changes);
         changes.Sort(static (a, b) => string.CompareOrdinal(a.Path, b.Path));
         return changes;
     }
 
-    private static void CompareObjects(string prefix, object? previous, object? current, Type type, int depth, int maxDepth, List<ConfigPropertyChange> changes)
+    // pathDepth is the number of dotted segments in prefix; the properties of this object sit one segment deeper.
+    private static void CompareObjects(string prefix, object? previous, object? current, Type type, int pathDepth, int maxDepth, List<ConfigPropertyChange> changes)
     {
         // A missing side reads every property as null, so a null-to-object transition reports each property.
         foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
@@ -51,13 +53,14 @@ public static class ConfigDiffEngine
                 Join(prefix, property.Name),
                 previous is null ? null : property.GetValue(previous),
                 current is null ? null : property.GetValue(current),
-                depth,
+                pathDepth + 1,
                 maxDepth,
                 changes);
         }
     }
 
-    private static void CompareValues(string path, object? previous, object? current, int depth, int maxDepth, List<ConfigPropertyChange> changes)
+    // pathDepth is the number of dotted segments in path. Collections never become leaves; their elements share the collection's depth.
+    private static void CompareValues(string path, object? previous, object? current, int pathDepth, int maxDepth, List<ConfigPropertyChange> changes)
     {
         if (previous is null && current is null)
         {
@@ -67,7 +70,7 @@ public static class ConfigDiffEngine
         Type type = (previous ?? current)!.GetType();
         bool mismatch = (previous is not null && previous.GetType() != type) || (current is not null && current.GetType() != type);
 
-        if (mismatch || IsLeaf(type) || (!IsCollection(type) && depth >= maxDepth))
+        if (mismatch || IsLeaf(type) || (!IsCollection(type) && pathDepth >= maxDepth))
         {
             AddLeafChange(path, previous, current, changes);
             return;
@@ -75,14 +78,14 @@ public static class ConfigDiffEngine
 
         if (IsCollection(type))
         {
-            CompareSequences(path, previous as IEnumerable, current as IEnumerable, depth, maxDepth, changes);
+            CompareSequences(path, previous as IEnumerable, current as IEnumerable, pathDepth, maxDepth, changes);
             return;
         }
 
-        CompareObjects(path, previous, current, type, depth + 1, maxDepth, changes);
+        CompareObjects(path, previous, current, type, pathDepth, maxDepth, changes);
     }
 
-    private static void CompareSequences(string path, IEnumerable? previous, IEnumerable? current, int depth, int maxDepth, List<ConfigPropertyChange> changes)
+    private static void CompareSequences(string path, IEnumerable? previous, IEnumerable? current, int pathDepth, int maxDepth, List<ConfigPropertyChange> changes)
     {
         List<object?> left = Materialize(previous);
         List<object?> right = Materialize(current);
@@ -90,7 +93,7 @@ public static class ConfigDiffEngine
 
         for (int i = 0; i < common; i++)
         {
-            CompareValues($"{path}[{i}]", left[i], right[i], depth, maxDepth, changes);
+            CompareValues($"{path}[{i}]", left[i], right[i], pathDepth, maxDepth, changes);
         }
 
         // Elements beyond the shorter sequence are reported whole, with null on the missing side.
