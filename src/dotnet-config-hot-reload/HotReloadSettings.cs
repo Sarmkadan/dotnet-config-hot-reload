@@ -65,6 +65,22 @@ public sealed class HotReloadSettings
         return this;
     }
 
+    /// <summary>
+    /// Copies bound values without invariant checks. Used by the options pipeline so that an invalid section reaches
+    /// <see cref="HotReloadSettingsValidator"/> and fails there, rather than throwing from a setter during binding.
+    /// </summary>
+    /// <param name="source">The bound values to copy.</param>
+    internal void AssignUnchecked(HotReloadSettingsBindingModel source)
+    {
+        _debounce = source.Debounce;
+        KeepLastGoodOnValidationFailure = source.KeepLastGoodOnValidationFailure;
+        SuppressNoOpReloads = source.SuppressNoOpReloads;
+        _maxDiffDepth = source.MaxDiffDepth;
+
+        SensitivePaths.Clear();
+        SensitivePaths.UnionWith(source.SensitivePaths);
+    }
+
     private static TimeSpan ValidateDebounce(TimeSpan value)
     {
         if (value < TimeSpan.Zero || value > MaxDebounce)

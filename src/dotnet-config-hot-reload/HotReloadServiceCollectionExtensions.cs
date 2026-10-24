@@ -60,6 +60,30 @@ public static class HotReloadServiceCollectionExtensions
             configure);
     }
 
+    /// <summary>
+    /// Binds <see cref="HotReloadSettings"/> from <paramref name="section"/> through the standard options pipeline.
+    /// <see cref="HotReloadSettingsValidator"/> is registered as <see cref="IValidateOptions{TOptions}"/> and runs when the
+    /// host starts, so an invalid section fails fast instead of surfacing on first use.
+    /// </summary>
+    /// <param name="services">The service collection to add the registrations to.</param>
+    /// <param name="section">The configuration section holding the <see cref="HotReloadSettings"/> keys, e.g. <c>HotReload</c>.</param>
+    /// <returns>The same <paramref name="services"/> instance, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> or <paramref name="section"/> is <c>null</c>.</exception>
+    public static IServiceCollection AddHotReloadSettings(this IServiceCollection services, IConfiguration section)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(section);
+
+        services.AddOptions<HotReloadSettingsBindingModel>()
+            .Bind(section);
+        services.AddOptions<HotReloadSettings>()
+            .Configure<IOptions<HotReloadSettingsBindingModel>>((settings, source) => settings.AssignUnchecked(source.Value))
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<HotReloadSettings>, HotReloadSettingsValidator>();
+
+        return services;
+    }
+
     private static IServiceCollection AddCore<TOptions>(
         IServiceCollection services,
         Func<IServiceProvider, IConfiguration> sectionFactory,
