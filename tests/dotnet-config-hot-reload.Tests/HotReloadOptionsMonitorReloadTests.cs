@@ -1,0 +1,213 @@
+using Microsoft.Extensions.Configuration;
+
+namespace ConfigHotReload.Tests;
+
+public class HotReloadOptionsMonitorReloadTests
+{
+    private sealed class AppOptions
+    {
+        public string Name { get; set; } = string.Empty;
+        public int Size { get; set; }
+        public string Secret { get; set; } = string.Empty;
+    }
+
+    private sealed class RejectingValidator : IConfigValidator<AppOptions>
+    {
+        public ConfigValidationResult Validate(AppOptions candidate, AppOptions? current) =>
+            candidate.Size < 0
+                ? ConfigValidationResult.Fail("Size must be non-negative.", "Size is negative.")
+                : ConfigValidationResult.Success;
+    }
+
+    /// <summary>Provider that re-reads its backing dictionary on every load, so <see cref="MutableConfig.Set"/> is visible after a reload.</summary>
+    private sealed class MutableProvider : ConfigurationProvider
+    {
+        private readonly Dictionary<string, string?> _backing;
+
+        public MutableProvider(Dictionary<string, string?> backing) => _backing = backing;
+
+        public override void Load()
+        {
+            Data = new Dictionary<string, string?>(_backing, StringComparer.OrdinalIgnoreCase);
+        }
+
+        public void Raise() => OnReload();
+    }
+
+    private sealed class MutableSource : IConfigurationSource
+    {
+        public MutableSource(MutableProvider provider) => Provider = provider;
+
+        public MutableProvider Provider { get; }
+
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => Provider;
+    }
+
+    /// <summary>Configuration whose values can be changed between reloads.</summary>
+    private sealed class MutableConfig
+    {
+        private readonly Dictionary<string, string?> _values = new()
+        {
+            ["Name"] = "alpha",
+            ["Size"] = "1",
+            ["Secret"] = "s1",
+        };
+
+        private readonly MutableProvider _provider;
+
+        public MutableConfig()
+        {
+            _provider = new MutableProvider(_values);
+            Root = new ConfigurationBuilder().Add(new MutableSource(_provider)).Build();
+        }
+
+        public IConfigurationRoot Root { get; }
+
+        public void Set(string key, string? value)
+        {
+            _values[key] = value;
+            _provider.Load();
+            _provider.Raise();
+        }
+    }
+
+    private static HotReloadOptionsMonitor<AppOptions> Create(
+        MutableConfig config,
+        HotReloadSettings? settings = null,
+        IConfigValidator<AppOptions>? validator = null) =>
+        new(config.Root, settings, validator);
+
+    [Fact]
+    public async Task Reload_WithChange_BumpsVersionSwapsValueAndNotifies()
+    {
+        var config = new MutableConfig();
+        using var monitor = Create(config);
+        ConfigChangeSet<AppOptions>? notified = null;
+        using var subscription = monitor.OnChange(change => notified = change);
+
+        config.Set("Name", "beta");
+        ConfigChangeSet<AppOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        Assert.Same(result, notified);
+        Assert.Equal(2, monitor.Version);
+        Assert.Equal(2, result!.Version);
+        Assert.Equal("beta", monitor.CurrentValue.Name);
+        Assert.Equal("alpha", result.Previous.Name);
+        Assert.Equal("beta", result.Current.Name);
+        ConfigPropertyChange change = Assert.Single(result.Changes);
+        Assert.Equal("Name", change.Path);
+        Assert.Equal("alpha", change.OldValue);
+        Assert.Equal("beta", change.NewValue);
+    }
+
+    [Fact]
+    public async Task Reload_WithoutChange_ReturnsNullAndKeepsVersion()
+    {
+        var config = new MutableConfig();
+        using var monitor = Create(config);
+        int notifications = 0;
+        using var subscription = monitor.OnChange(_ => notifications++);
+
+        ConfigChangeSet<AppOptions>? result = await monitor.ReloadAsync();
+
+        Assert.Null(result);
+        Assert.Equal(1, monitor.Version);
+        Assert.Equal(0, notifications);
+    }
+
+    [Fact]
+    public async Task Reload_NoOpWithSuppressDisabled_BumpsVersionAndNotifiesWithEmptyChanges()
+    {
+        var config = new MutableConfig();
+        var settings = new HotReloadSettings { SuppressNoOpReloads = false };
+        using var monitor = Create(config, settings);
+        ConfigChangeSet<AppOptions>? notified = null;
+        using var subscription = monitor.OnChange(change => notified = change);
+
+        ConfigChangeSet<AppOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        Assert.Empty(result!.Changes);
+        Assert.Equal(2, monitor.Version);
+        Assert.Same(result, notified);
+    }
+
+    [Fact]
+    public async Task Reload_ValidationFailure_KeepsLastGoodWhenConfigured()
+    {
+        var config = new MutableConfig();
+        using var monitor = Create(config, validator: new RejectingValidator());
+
+        config.Set("Size", "-5");
+        ConfigChangeSet<AppOptions>? result = await monitor.ReloadAsync();
+
+        Assert.Null(result);
+        Assert.Equal(1, monitor.Version);
+        Assert.Equal(1, monitor.CurrentValue.Size);
+    }
+
+    [Fact]
+    public async Task Reload_ValidationFailure_ThrowsWithErrorsWhenNotKeepingLastGood()
+    {
+        var config = new MutableConfig();
+        var settings = new HotReloadSettings { KeepLastGoodOnValidationFailure = false };
+        using var monitor = Create(config, settings, new RejectingValidator());
+
+        config.Set("Size", "-5");
+        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => monitor.ReloadAsync());
+
+        Assert.Contains("Size must be non-negative.", ex.Message);
+        Assert.Contains("Size is negative.", ex.Message);
+        Assert.Equal(1, monitor.Version);
+    }
+
+    [Fact]
+    public async Task Reload_MasksSensitivePathsInChanges()
+    {
+        var config = new MutableConfig();
+        var settings = new HotReloadSettings();
+        settings.SensitivePaths.Add("Secret");
+        using var monitor = Create(config, settings);
+
+        config.Set("Secret", "s2");
+        ConfigChangeSet<AppOptions>? result = await monitor.ReloadAsync();
+
+        ConfigPropertyChange change = Assert.Single(result!.Changes);
+        Assert.Equal("Secret", change.Path);
+        Assert.Equal(SensitiveValueMasker.Mask, change.OldValue);
+        Assert.Equal(SensitiveValueMasker.Mask, change.NewValue);
+    }
+
+    [Fact]
+    public async Task Reload_CancelledToken_ThrowsBeforeBinding()
+    {
+        var config = new MutableConfig();
+        using var monitor = Create(config);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => monitor.ReloadAsync(cts.Token));
+        Assert.Equal(1, monitor.Version);
+    }
+
+    [Fact]
+    public async Task Reload_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var config = new MutableConfig();
+        var monitor = Create(config);
+        monitor.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => monitor.ReloadAsync());
+    }
+
+    [Fact]
+    public void Dispose_IsIdempotent()
+    {
+        var monitor = Create(new MutableConfig());
+
+        monitor.Dispose();
+        monitor.Dispose();
+    }
+}

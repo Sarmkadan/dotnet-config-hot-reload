@@ -16,9 +16,11 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     private readonly HotReloadSettings _settings;
     private readonly object _subscribersLock = new();
     private readonly List<ChangeSubscription<TOptions>> _subscribers = new();
+    private readonly object _reloadLock = new();
 
     // Single source for CurrentValue, Version and LastReloadedAt: one read yields one consistent snapshot.
     private volatile ConfigSnapshot<TOptions> _snapshot;
+    private volatile bool _disposed;
 
     /// <summary>
     /// Creates a monitor bound to <paramref name="section"/>.
@@ -118,15 +120,93 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Binds a candidate, validates it, diffs it against the active snapshot and, if anything changed, swaps it in
+    /// and notifies subscribers. Reloads are serialized, so each diff is taken against the snapshot it replaces.
+    /// Subscribers run outside the reload lock, so a subscriber may call back into the monitor.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">Thrown when the monitor has been disposed.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled before binding.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the validator rejects the candidate and <see cref="HotReloadSettings.KeepLastGoodOnValidationFailure"/> is <c>false</c>.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// Thrown after the swap when one or more subscribers threw. The new snapshot is already active.
+    /// </exception>
     public Task<ConfigChangeSet<TOptions>?> ReloadAsync(CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        ConfigChangeSet<TOptions>? change = ReloadCore();
+        if (change is not null)
+        {
+            Publish(change);
+        }
+
+        return Task.FromResult(change);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Runs bind, validate, diff and swap under <see cref="_reloadLock"/>. Returns the change set to publish,
+    /// or <c>null</c> when the candidate was rejected or was a suppressed no-op.
+    /// </summary>
+    private ConfigChangeSet<TOptions>? ReloadCore()
+    {
+        lock (_reloadLock)
+        {
+            ConfigSnapshot<TOptions> active = _snapshot;
+            TOptions candidate = _section.Get<TOptions>() ?? new TOptions();
+
+            if (_validator is not null)
+            {
+                ConfigValidationResult result = _validator.Validate(candidate, active.Value);
+                if (!result.IsValid)
+                {
+                    if (_settings.KeepLastGoodOnValidationFailure)
+                    {
+                        return null;
+                    }
+
+                    throw new InvalidOperationException(
+                        "Reloaded configuration is invalid: " + string.Join("; ", result.Errors));
+                }
+            }
+
+            IReadOnlyList<ConfigPropertyChange> changes =
+                ConfigDiffEngine.Diff(active.Value, candidate, _settings.MaxDiffDepth);
+
+            if (changes.Count == 0 && _settings.SuppressNoOpReloads)
+            {
+                return null;
+            }
+
+            ConfigSnapshot<TOptions> next = active.Next(candidate, DateTimeOffset.UtcNow);
+            _snapshot = next;
+
+            return new ConfigChangeSet<TOptions>(
+                active.Value,
+                next.Value,
+                next.Version,
+                SensitiveValueMasker.Apply(changes, _settings.SensitivePaths),
+                next.Timestamp);
+        }
+    }
+
+    /// <summary>
+    /// Stops the monitor. Waits for an in-flight reload to finish, then drops all subscriptions.
+    /// Safe to call more than once.
+    /// </summary>
     public void Dispose()
     {
-        throw new NotImplementedException();
+        lock (_reloadLock)
+        {
+            _disposed = true;
+        }
+
+        lock (_subscribersLock)
+        {
+            _subscribers.Clear();
+        }
     }
 }
