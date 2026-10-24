@@ -321,3 +321,117 @@ public class HotReloadOptionsMonitorReloadTests
         Assert.Equal(0, calls);
     }
 }
+
+public class HotReloadOptionsMonitorInMemoryReloadTests
+{
+    private sealed class DatabaseOptions
+    {
+        public int Timeout { get; set; }
+        public string Host { get; set; } = string.Empty;
+    }
+
+    private static IConfigurationRoot CreateConfig() =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Database:Timeout"] = "30",
+                ["Database:Host"] = "db.local",
+            })
+            .Build();
+
+    private static HotReloadOptionsMonitor<DatabaseOptions> Create(
+        IConfigurationRoot config,
+        HotReloadSettings? settings = null) =>
+        new(config.GetSection("Database"), settings);
+
+    [Fact]
+    public void InitialState_VersionIsOneAndCurrentValueIsBound()
+    {
+        using var monitor = Create(CreateConfig());
+
+        Assert.Equal(1, monitor.Version);
+        Assert.Equal(30, monitor.CurrentValue.Timeout);
+        Assert.Equal("db.local", monitor.CurrentValue.Host);
+    }
+
+    [Fact]
+    public async Task ChangedTimeout_ReturnsChangeSetWithTimeoutDiffAndBumpsVersion()
+    {
+        IConfigurationRoot config = CreateConfig();
+        using var monitor = Create(config);
+
+        config["Database:Timeout"] = "60";
+        ConfigChangeSet<DatabaseOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        ConfigPropertyChange change = Assert.Single(result!.Changes);
+        Assert.Equal("Timeout", change.Path);
+        Assert.Equal(30, change.OldValue);
+        Assert.Equal(60, change.NewValue);
+        Assert.Equal(2, result.Version);
+        Assert.Equal(2, monitor.Version);
+        Assert.Equal(60, monitor.CurrentValue.Timeout);
+        Assert.Equal(30, result.Previous.Timeout);
+        Assert.Equal(60, result.Current.Timeout);
+    }
+
+    [Fact]
+    public async Task ReloadWithoutChanges_WhenSuppressed_ReturnsNullAndKeepsVersion()
+    {
+        IConfigurationRoot config = CreateConfig();
+        var settings = new HotReloadSettings { SuppressNoOpReloads = true };
+        using var monitor = Create(config, settings);
+
+        ConfigChangeSet<DatabaseOptions>? result = await monitor.ReloadAsync();
+
+        Assert.Null(result);
+        Assert.Equal(1, monitor.Version);
+    }
+
+    [Fact]
+    public async Task ReloadWithoutChanges_WhenNotSuppressed_ReturnsEmptyChangesAndBumpsVersion()
+    {
+        IConfigurationRoot config = CreateConfig();
+        var settings = new HotReloadSettings { SuppressNoOpReloads = false };
+        using var monitor = Create(config, settings);
+
+        ConfigChangeSet<DatabaseOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        Assert.Empty(result!.Changes);
+        Assert.Equal(2, result.Version);
+        Assert.Equal(2, monitor.Version);
+    }
+
+    [Fact]
+    public async Task LastReloadedAt_AdvancesAfterRealReload()
+    {
+        IConfigurationRoot config = CreateConfig();
+        using var monitor = Create(config);
+        DateTimeOffset before = monitor.LastReloadedAt;
+        await Task.Delay(20);
+
+        config["Database:Timeout"] = "60";
+        ConfigChangeSet<DatabaseOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        Assert.True(monitor.LastReloadedAt > before);
+        Assert.Equal(result!.Timestamp, monitor.LastReloadedAt);
+    }
+
+    [Fact]
+    public async Task ChangeSet_PreviousAndCurrentAreDistinctInstances()
+    {
+        IConfigurationRoot config = CreateConfig();
+        using var monitor = Create(config);
+        DatabaseOptions initial = monitor.CurrentValue;
+
+        config["Database:Timeout"] = "60";
+        ConfigChangeSet<DatabaseOptions>? result = await monitor.ReloadAsync();
+
+        Assert.NotNull(result);
+        Assert.Same(initial, result!.Previous);
+        Assert.Same(monitor.CurrentValue, result.Current);
+        Assert.NotSame(result.Previous, result.Current);
+    }
+}
