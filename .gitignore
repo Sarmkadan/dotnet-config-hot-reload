@@ -8,3 +8,5 @@ obj/
 TestResults/
 *.nupkg
 *.snupkg
+BenchmarkDotNet.Artifacts/
+.aider*
