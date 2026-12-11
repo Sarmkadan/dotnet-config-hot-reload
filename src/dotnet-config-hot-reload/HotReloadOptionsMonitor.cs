@@ -25,6 +25,12 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     private volatile ConfigSnapshot<TOptions> _snapshot;
     private int _disposed;
 
+    // Delivery ordering: change sets are published one version at a time, starting at 2 (the initial snapshot is 1).
+    private readonly object _publishGate = new();
+    private long _nextPublishVersion = 2;
+    private int _publishingThreadId;
+    private Queue<ConfigChangeSet<TOptions>>? _reentrantQueue;
+
     /// <summary>
     /// Creates a monitor bound to <paramref name="section"/>.
     /// </summary>
@@ -113,28 +119,80 @@ public sealed class HotReloadOptionsMonitor<TOptions> : IHotReloadOptions<TOptio
     }
 
     /// <summary>
-    /// Notifies every current subscriber of <paramref name="change"/>. A throwing subscriber does not stop the
-    /// others; all failures are collected and rethrown as one <see cref="AggregateException"/> afterwards.
+    /// Delivers <paramref name="change"/> to every current subscriber, one version at a time, so subscribers see
+    /// change sets in version order even when reloads race on different threads. A call made from inside a
+    /// subscriber is queued and delivered after the change set being delivered has reached all subscribers.
+    /// A throwing subscriber does not stop the others; all failures of the change sets this call delivers are
+    /// rethrown as one <see cref="AggregateException"/> afterwards.
     /// </summary>
     private void Publish(ConfigChangeSet<TOptions> change)
     {
-        ChangeSubscription<TOptions>[] snapshot;
-        lock (_subscribersLock)
+        int threadId = Environment.CurrentManagedThreadId;
+        lock (_publishGate)
         {
-            snapshot = _subscribers.ToArray();
+            if (_publishingThreadId == threadId)
+            {
+                _reentrantQueue ??= new Queue<ConfigChangeSet<TOptions>>();
+                _reentrantQueue.Enqueue(change);
+                return;
+            }
         }
 
+        // Change sets are queued in commit order. A reload queued while a change set is delivered may have a
+        // higher version than one still being committed on another thread, so each queued change set waits for
+        // its own turn instead of being delivered straight away.
+        var pending = new Queue<ConfigChangeSet<TOptions>>();
+        pending.Enqueue(change);
         List<Exception>? errors = null;
-        foreach (var subscription in snapshot)
+
+        while (pending.Count > 0)
         {
+            ConfigChangeSet<TOptions> current = pending.Dequeue();
+            lock (_publishGate)
+            {
+                while (current.Version != _nextPublishVersion)
+                {
+                    Monitor.Wait(_publishGate);
+                }
+
+                _publishingThreadId = threadId;
+            }
+
             try
             {
-                subscription.Invoke(change);
+                ChangeSubscription<TOptions>[] snapshot;
+                lock (_subscribersLock)
+                {
+                    snapshot = _subscribers.ToArray();
+                }
+
+                foreach (var subscription in snapshot)
+                {
+                    try
+                    {
+                        subscription.Invoke(current);
+                    }
+                    catch (Exception ex)
+                    {
+                        errors ??= new List<Exception>();
+                        errors.Add(ex);
+                    }
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                errors ??= new List<Exception>();
-                errors.Add(ex);
+                // Runs even if delivery fails, so a throwing subscriber cannot stall later versions.
+                lock (_publishGate)
+                {
+                    _nextPublishVersion = current.Version + 1;
+                    _publishingThreadId = 0;
+                    while (_reentrantQueue is { Count: > 0 })
+                    {
+                        pending.Enqueue(_reentrantQueue.Dequeue());
+                    }
+
+                    Monitor.PulseAll(_publishGate);
+                }
             }
         }
 

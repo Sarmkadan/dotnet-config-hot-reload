@@ -299,6 +299,11 @@ a single read of `CurrentValue`, `Version` or `LastReloadedAt` never sees a half
 these properties in sequence makes two separate reads, so a swap can land between them; take matching values from one
 `ConfigChangeSet` instead. Subscribers run on the thread that performed the reload (the caller of `ReloadAsync`, or a
 thread-pool thread for a debounced reload) and outside the reload lock, so a callback may call back into the monitor.
+Change sets are delivered to subscribers strictly in version order, even when reloads race on different threads: a
+change set is delivered only after the previous one has reached all subscribers. A reload requested from inside a
+callback is committed immediately and its `ReloadAsync` returns the change set, but it is delivered only after the
+current change set has reached all subscribers. For the same reason, a callback must not block on another thread's
+reload, because that reload cannot deliver until the callback returns.
 
 ## Installation
 
