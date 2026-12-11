@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace ConfigHotReload;
 
@@ -82,9 +83,95 @@ public static class ConfigChangeSetFormatter
         return value switch
         {
             null => NullText,
-            string text => $"\"{text}\"",
-            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-            _ => value.ToString() ?? NullText,
+            string text => QuoteAndEscape(text),
+            DateTime dateTime => dateTime.ToString("O", CultureInfo.InvariantCulture),
+            DateTimeOffset dateTimeOffset => dateTimeOffset.ToString("O", CultureInfo.InvariantCulture),
+            DateOnly dateOnly => dateOnly.ToString("O", CultureInfo.InvariantCulture),
+            TimeOnly timeOnly => timeOnly.ToString("O", CultureInfo.InvariantCulture),
+            IFormattable formattable => EscapeControls(formattable.ToString(null, CultureInfo.InvariantCulture)),
+            _ => EscapeControls(value.ToString() ?? NullText),
         };
     }
+
+    private static string QuoteAndEscape(string text)
+    {
+        if (!NeedsEscape(text, quoted: true))
+        {
+            return $"\"{text}\"";
+        }
+
+        var builder = new StringBuilder(text.Length + 8);
+        builder.Append('"');
+        foreach (char c in text)
+        {
+            AppendEscaped(builder, c, quoted: true);
+        }
+
+        return builder.Append('"').ToString();
+    }
+
+    private static string EscapeControls(string text)
+    {
+        if (!NeedsEscape(text, quoted: false))
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text.Length + 8);
+        foreach (char c in text)
+        {
+            AppendEscaped(builder, c, quoted: false);
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool NeedsEscape(string text, bool quoted)
+    {
+        foreach (char c in text)
+        {
+            if (IsUnsafe(c) || (quoted && (c == '"' || c == '\\')))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AppendEscaped(StringBuilder builder, char c, bool quoted)
+    {
+        switch (c)
+        {
+            case '\\' when quoted:
+                builder.Append("\\\\");
+                break;
+            case '"' when quoted:
+                builder.Append("\\\"");
+                break;
+            case '\n':
+                builder.Append("\\n");
+                break;
+            case '\r':
+                builder.Append("\\r");
+                break;
+            case '\t':
+                builder.Append("\\t");
+                break;
+            default:
+                if (IsUnsafe(c))
+                {
+                    builder.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    builder.Append(c);
+                }
+
+                break;
+        }
+    }
+
+    // Control characters plus the Unicode line and paragraph separators, which some log viewers also break on.
+    private static bool IsUnsafe(char c) => char.IsControl(c) || c == '\u2028' || c == '\u2029';
 }

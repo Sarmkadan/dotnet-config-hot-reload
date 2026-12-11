@@ -268,7 +268,7 @@ ConfigChangeSet<DatabaseOptions>? change = await monitor.ReloadAsync();
 
 `ConfigChangeSetFormatter.Format` renders a whole reload as a multi-line report. It starts with a header such as
 `Config reloaded to v3 at <timestamp> (1 change(s))`, followed by one line per change such as `v3 Pool.MaxSize: 10 -> 20`.
-Strings are wrapped in double quotes and `null` is shown as `<null>`. A masked value is therefore rendered as `"***"`.
+Strings are wrapped in double quotes and `null` is shown as `<null>`. A masked value is therefore rendered as `"***"`. Quotes, backslashes and control characters (including line breaks) are escaped so that each change stays on one line, and date and time values use the ISO-8601 round-trip (`"O"`) format.
 `FormatLines` returns the per-change lines without the header, and `Describe` renders a single `ConfigPropertyChange`.
 
 ```csharp
