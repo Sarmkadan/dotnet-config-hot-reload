@@ -114,8 +114,10 @@ IConfigValidator<DatabaseOptions> validator = new DataAnnotationsConfigValidator
 ```
 
 Nested class properties are validated by default, and their failures are prefixed with the property path, for example
-`Pool.MaxSize: The field MaxSize must be between 1 and 500.`. This validator does not use `current`; it checks the
-candidate alone.
+`Pool.MaxSize: The field MaxSize must be between 1 and 500.`. Model elements of lists, arrays and dictionaries are
+validated too, addressed by index or key: `Endpoints[1].Port: The field Port must be between 1 and 65535.` or
+`Tenants[acme].Name: ...`. Null, string and scalar elements are not validated. This validator does not use `current`; it
+checks the candidate alone.
 
 ### Combining validators
 
