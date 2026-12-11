@@ -187,8 +187,8 @@ raises `ReloadFailed` instead.
 
 Each `ConfigPropertyChange` has a `Path`, an `OldValue` and a `NewValue`. Paths are relative to the options root, not
 to the configuration section being bound, and nested properties are joined with dots. Elements of a collection are
-addressed by index, so `Hosts[0]` is the first host. Elements that exist on only one side are reported whole, with
-`null` on the missing side.
+addressed by index, so `Hosts[0]` is the first host. Dictionary entries are addressed by key, e.g. `Labels[env]`. Elements
+that exist on only one side are reported whole, with `null` on the missing side.
 
 ```csharp
 foreach (ConfigPropertyChange c in change.Changes)

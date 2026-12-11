@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Globalization;
 using System.Reflection;
 
 namespace ConfigHotReload;
@@ -73,6 +74,12 @@ public static class ConfigDiffEngine
             return;
         }
 
+        if (previous is IDictionary || current is IDictionary)
+        {
+            CompareDictionaries(path, previous as IDictionary, current as IDictionary, pathDepth, maxDepth, changes);
+            return;
+        }
+
         if (IsCollection(type))
         {
             CompareSequences(path, previous as IEnumerable, current as IEnumerable, pathDepth, maxDepth, changes);
@@ -103,6 +110,36 @@ public static class ConfigDiffEngine
         {
             changes.Add(new ConfigPropertyChange($"{path}[{i}]", null, right[i]));
         }
+    }
+
+    // Entries are matched by key, so inserting one key leaves the others' paths unchanged. A key missing on one side reads as null.
+    private static void CompareDictionaries(string path, IDictionary? previous, IDictionary? current, int pathDepth, int maxDepth, List<ConfigPropertyChange> changes)
+    {
+        Dictionary<string, object?> left = KeyByName(previous);
+        Dictionary<string, object?> right = KeyByName(current);
+
+        foreach (string name in left.Keys.Union(right.Keys, StringComparer.Ordinal))
+        {
+            left.TryGetValue(name, out object? oldValue);
+            right.TryGetValue(name, out object? newValue);
+            CompareValues($"{path}[{name}]", oldValue, newValue, pathDepth, maxDepth, changes);
+        }
+    }
+
+    private static Dictionary<string, object?> KeyByName(IDictionary? source)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (source is null)
+        {
+            return result;
+        }
+
+        foreach (DictionaryEntry entry in source)
+        {
+            result[Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty] = entry.Value;
+        }
+
+        return result;
     }
 
     private static List<object?> Materialize(IEnumerable? source) =>
