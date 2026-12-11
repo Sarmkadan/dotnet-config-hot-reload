@@ -44,8 +44,10 @@ public static class SensitiveValueMasker
         {
             ConfigPropertyChange change = changes[i];
 
-            if (!IsMaskedPath(change.Path, sensitivePaths)
-                || (change.OldValue is null && change.NewValue is null))
+            bool sensitive = IsMaskedPath(change.Path, sensitivePaths)
+                || CoversSensitivePath(change.Path, change.OldValue, change.NewValue, sensitivePaths);
+
+            if (!sensitive || (change.OldValue is null && change.NewValue is null))
             {
                 masked?.Add(change);
                 continue;
@@ -76,6 +78,52 @@ public static class SensitiveValueMasker
 
         return result;
     }
+
+    /// <summary>
+    /// Determines whether a change reports a whole object (or collection) that contains a sensitive entry,
+    /// such as <c>Credentials</c> for <c>Credentials.Password</c>, so that the object must be masked as a whole.
+    /// </summary>
+    /// <remarks>
+    /// Only non-scalar values count: a <c>string</c> or value type cannot contain a sensitive child, so
+    /// scalar changes such as <c>Tokens</c> "a" to "b" stay visible under the wildcard <c>Tokens.*</c>.
+    /// </remarks>
+    private static bool CoversSensitivePath(string path, object? oldValue, object? newValue, IReadOnlySet<string> sensitivePaths)
+    {
+        if (!IsComplex(oldValue) && !IsComplex(newValue))
+        {
+            return false;
+        }
+
+        foreach (string entry in sensitivePaths)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+            {
+                continue;
+            }
+
+            bool isWildcard = entry.EndsWith(".*", StringComparison.Ordinal);
+            string prefix = isWildcard ? entry[..^2] : entry;
+
+            if (isWildcard && prefix.Equals(path, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (prefix.StartsWith(path + ".", StringComparison.OrdinalIgnoreCase)
+                || prefix.StartsWith(path + "[", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="value"/> is non-null and is neither a <c>string</c> nor a value type.
+    /// </summary>
+    private static bool IsComplex(object? value) =>
+        value is not null && value is not string && !value.GetType().IsValueType;
 
     /// <summary>
     /// Determines whether <paramref name="path"/> is covered by any entry in <paramref name="sensitivePaths"/>.

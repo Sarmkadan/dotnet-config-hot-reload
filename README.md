@@ -211,7 +211,7 @@ an entry takes one of three forms:
 - **Element property:** `Users.Password` masks `Password` on every element of `Users`, such as `Users[0].Password` and
   `Users[12].Password`. An index narrows it: `Users[1].Password` masks only index 1, and `Users[*].Password` masks every index explicitly.
 - **Single-name wildcard:** `*.Password` masks `Password` under any top-level section, such as `Db.Password`, but not
-  `Db.Pool.Password`. A lone `*` masks every change.
+  `Db.Pool.Password`. A lone `*` masks every change. A change that reports a whole object containing a sensitive path (for example, `Credentials` when `Credentials.Password` is listed) is masked as a whole.
 
 ```csharp
 var settings = new HotReloadSettings();
