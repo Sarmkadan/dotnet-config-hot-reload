@@ -208,6 +208,10 @@ an entry takes one of three forms:
 - **Parent prefix:** `Credentials` masks `Credentials` and every path beneath it, such as `Credentials.Password` or
   `Credentials.Keys[0]`.
 - **Wildcard:** `Tokens.*` masks the descendants of `Tokens`, such as `Tokens.Primary`, but not `Tokens` itself.
+- **Element property:** `Users.Password` masks `Password` on every element of `Users`, such as `Users[0].Password` and
+  `Users[12].Password`. An index narrows it: `Users[1].Password` masks only index 1, and `Users[*].Password` masks every index explicitly.
+- **Single-name wildcard:** `*.Password` masks `Password` under any top-level section, such as `Db.Password`, but not
+  `Db.Pool.Password`. A lone `*` masks every change.
 
 ```csharp
 var settings = new HotReloadSettings();

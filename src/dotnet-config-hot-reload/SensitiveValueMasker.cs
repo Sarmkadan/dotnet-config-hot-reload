@@ -89,16 +89,7 @@ public static class SensitiveValueMasker
                 continue;
             }
 
-            if (entry.EndsWith(".*", StringComparison.Ordinal))
-            {
-                string prefix = entry[..^2];
-
-                if (IsDescendantOf(path, prefix))
-                {
-                    return true;
-                }
-            }
-            else if (path.Equals(entry, StringComparison.OrdinalIgnoreCase) || IsDescendantOf(path, entry))
+            if (entry == "*" || IsDescendantOf(path, entry))
             {
                 return true;
             }
@@ -108,17 +99,122 @@ public static class SensitiveValueMasker
     }
 
     /// <summary>
-    /// Returns <c>true</c> when <paramref name="path"/> is nested beneath <paramref name="prefix"/>,
-    /// i.e. it continues with <c>.</c> or <c>[</c> after the prefix. The comparison ignores case.
+    /// Returns <c>true</c> when <paramref name="path"/> equals <paramref name="entry"/> or is nested beneath it.
+    /// Both are compared segment by segment; see <see cref="SegmentMatches"/> for the rules on names and indexes.
     /// </summary>
-    private static bool IsDescendantOf(string path, string prefix)
+    /// <remarks>
+    /// A trailing <c>*</c> segment needs a further path segment, or an index on the parent segment,
+    /// so <c>Tokens.*</c> matches <c>Tokens[0]</c> and <c>Tokens.Primary</c> but not <c>Tokens</c>.
+    /// </remarks>
+    private static bool IsDescendantOf(string path, string entry)
     {
-        if (path.Length <= prefix.Length || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        List<PathSegment> pathSegments = ParseSegments(path);
+        List<PathSegment> entrySegments = ParseSegments(entry);
+
+        for (int i = 0; i < entrySegments.Count; i++)
+        {
+            if (i == pathSegments.Count)
+            {
+                bool isTrailingWildcard = i == entrySegments.Count - 1
+                    && entrySegments[i].Name == "*"
+                    && entrySegments[i].Indexes.Count == 0;
+
+                return isTrailingWildcard && pathSegments[i - 1].Indexes.Count > 0;
+            }
+
+            if (!SegmentMatches(entrySegments[i], pathSegments[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Matches one entry segment against one path segment. A <c>*</c> name matches any name. The entry's
+    /// indexes must each match the path's index at the same position: <c>*</c> matches any index, and a
+    /// number matches only that number. An entry without indexes ignores the path's indexes, so
+    /// <c>Users.Password</c> matches <c>Users[0].Password</c>. Extra path indexes are allowed, as with a prefix.
+    /// </summary>
+    private static bool SegmentMatches(PathSegment entry, PathSegment path)
+    {
+        if (entry.Name != "*" && !entry.Name.Equals(path.Name, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        char next = path[prefix.Length];
-        return next == '.' || next == '[';
+        for (int k = 0; k < entry.Indexes.Count; k++)
+        {
+            if (k >= path.Indexes.Count)
+            {
+                return false;
+            }
+
+            string wanted = entry.Indexes[k];
+
+            if (wanted != "*" && !wanted.Equals(path.Indexes[k], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
+
+    /// <summary>
+    /// Splits a dotted path into segments. Dots inside <c>[...]</c> (such as dictionary keys) do not separate segments.
+    /// An empty input yields a single segment with an empty name.
+    /// </summary>
+    private static List<PathSegment> ParseSegments(string path)
+    {
+        var segments = new List<PathSegment>();
+        int start = 0;
+        int depth = 0;
+
+        for (int i = 0; i <= path.Length; i++)
+        {
+            if (i == path.Length || (path[i] == '.' && depth == 0))
+            {
+                segments.Add(ParseSegment(path[start..i]));
+                start = i + 1;
+            }
+            else if (path[i] == '[')
+            {
+                depth++;
+            }
+            else if (path[i] == ']' && depth > 0)
+            {
+                depth--;
+            }
+        }
+
+        return segments;
+    }
+
+    /// <summary>
+    /// Parses one segment such as <c>Hosts[0][*]</c> into the name <c>Hosts</c> and the indexes <c>0</c> and <c>*</c>.
+    /// An unclosed <c>[</c> takes the rest of the text as its index.
+    /// </summary>
+    private static PathSegment ParseSegment(string text)
+    {
+        int bracket = text.IndexOf('[');
+        string name = bracket < 0 ? text : text[..bracket];
+        var indexes = new List<string>();
+        int pos = name.Length;
+
+        while (pos < text.Length && text[pos] == '[')
+        {
+            int close = text.IndexOf(']', pos);
+            int end = close < 0 ? text.Length : close;
+
+            indexes.Add(text[(pos + 1)..end]);
+            pos = close < 0 ? text.Length : close + 1;
+        }
+
+        return new PathSegment(name, indexes);
+    }
+
+    /// <summary>One dotted segment of a path: a name and the bracketed indexes that follow it.</summary>
+    private sealed record PathSegment(string Name, IReadOnlyList<string> Indexes);
 }
