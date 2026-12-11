@@ -48,12 +48,19 @@ public sealed record ConfigPropertyChange(string Path, object? OldValue, object?
 /// <summary>
 /// Outcome of validating a candidate options instance.
 /// </summary>
+/// <remarks>
+/// Invariants: a valid result has no errors; an invalid result has at least one error; no error message is null or whitespace.
+/// Construction throws <see cref="ArgumentException"/> (or <see cref="ArgumentNullException"/> for null <c>Errors</c>) when they are violated.
+/// </remarks>
 /// <param name="IsValid">Whether the candidate may be promoted.</param>
-/// <param name="Errors">Human-readable failure messages; empty when valid.</param>
+/// <param name="Errors">Human-readable failure messages; empty when valid, non-empty when invalid.</param>
 public sealed record ConfigValidationResult(bool IsValid, IReadOnlyList<string> Errors)
 {
     /// <summary>A shared successful result.</summary>
     public static readonly ConfigValidationResult Success = new(true, Array.Empty<string>());
+
+    /// <inheritdoc cref="ConfigValidationResult(bool, IReadOnlyList{string})"/>
+    public IReadOnlyList<string> Errors { get; init; } = RequireConsistent(Errors, IsValid);
 
     /// <summary>Creates a failed result from one or more error messages.</summary>
     /// <param name="errors">Failure messages.</param>
@@ -77,6 +84,34 @@ public sealed record ConfigValidationResult(bool IsValid, IReadOnlyList<string> 
             }
         }
 
-        return new(false, errors);
+        return new(false, (string[])errors.Clone());
+    }
+
+    private static IReadOnlyList<string> RequireConsistent(IReadOnlyList<string> errors, bool isValid)
+    {
+        if (errors is null)
+        {
+            throw new ArgumentNullException(nameof(Errors));
+        }
+
+        if (isValid && errors.Count > 0)
+        {
+            throw new ArgumentException("A valid result cannot carry errors.", nameof(Errors));
+        }
+
+        if (!isValid && errors.Count == 0)
+        {
+            throw new ArgumentException("An invalid result requires at least one error.", nameof(Errors));
+        }
+
+        for (int i = 0; i < errors.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(errors[i]))
+            {
+                throw new ArgumentException($"Error message at index {i} is null or whitespace.", nameof(Errors));
+            }
+        }
+
+        return errors;
     }
 }
