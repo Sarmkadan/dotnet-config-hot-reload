@@ -182,7 +182,7 @@ raises `ReloadFailed` instead.
 | `Previous` | The snapshot that was active before the reload.                                  |
 | `Current`  | The snapshot that is active after the reload.                                    |
 | `Version`  | The version assigned to `Current`. It starts at 1 and increases by one per reload. |
-| `Changes`  | The property-level differences, sorted by `Path` (ordinal).                      |
+| `Changes`  | The property-level differences, sorted by `Path` (ordinal, with collection indexes in numeric order). |
 | `Timestamp`| The UTC time the swap was committed.                                             |
 
 Each `ConfigPropertyChange` has a `Path`, an `OldValue` and a `NewValue`. Paths are relative to the options root, not

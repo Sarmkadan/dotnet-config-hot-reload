@@ -23,7 +23,8 @@ public static class ConfigDiffEngine
     /// <c>Pool</c> is a single leaf. Collection indices do not add a level.
     /// </param>
     /// <returns>
-    /// The changed properties ordered by <see cref="ConfigPropertyChange.Path"/> (ordinal), or an empty list when nothing changed.
+    /// The changed properties ordered by <see cref="ConfigPropertyChange.Path"/> (ordinal, with collection indexes in numeric order),
+    /// or an empty list when nothing changed.
     /// </returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxDepth"/> is less than 1.</exception>
     public static IReadOnlyList<ConfigPropertyChange> Diff<TOptions>(TOptions? previous, TOptions? current, int maxDepth) where TOptions : class
@@ -32,7 +33,7 @@ public static class ConfigDiffEngine
 
         var changes = new List<ConfigPropertyChange>();
         CompareObjects(string.Empty, previous, current, typeof(TOptions), pathDepth: 0, maxDepth, changes);
-        changes.Sort(static (a, b) => string.CompareOrdinal(a.Path, b.Path));
+        changes.Sort(static (a, b) => ComparePaths(a.Path, b.Path));
         return changes;
     }
 
@@ -184,6 +185,80 @@ public static class ConfigDiffEngine
 
     private static bool OverridesToString(Type type) =>
         type.GetMethod(nameof(ToString), Type.EmptyTypes)?.DeclaringType != typeof(object);
+
+    // Compares paths ordinally, except that a run of digits right after '[' is compared by value, so Hosts[2] sorts before Hosts[10].
+    private static int ComparePaths(string a, string b)
+    {
+        int i = 0;
+        int j = 0;
+
+        while (i < a.Length && j < b.Length)
+        {
+            if (IsIndexStart(a, i) && IsIndexStart(b, j))
+            {
+                int endA = DigitRunEnd(a, i);
+                int endB = DigitRunEnd(b, j);
+                int order = CompareDigitRuns(a.AsSpan(i, endA - i), b.AsSpan(j, endB - j));
+                if (order != 0)
+                {
+                    return order;
+                }
+
+                i = endA;
+                j = endB;
+                continue;
+            }
+
+            if (a[i] != b[j])
+            {
+                return a[i].CompareTo(b[j]);
+            }
+
+            i++;
+            j++;
+        }
+
+        if (i < a.Length)
+        {
+            return 1;
+        }
+
+        if (j < b.Length)
+        {
+            return -1;
+        }
+
+        // Equal numerically (for example Hosts[02] and Hosts[2]); the ordinal comparison keeps the order total.
+        return string.CompareOrdinal(a, b);
+    }
+
+    private static bool IsIndexStart(string path, int position) =>
+        position > 0 && path[position - 1] == '[' && char.IsAsciiDigit(path[position]);
+
+    private static int DigitRunEnd(string path, int start)
+    {
+        int end = start;
+        while (end < path.Length && char.IsAsciiDigit(path[end]))
+        {
+            end++;
+        }
+
+        return end;
+    }
+
+    // Compares two digit runs by value without parsing, so arbitrarily long indexes cannot overflow.
+    private static int CompareDigitRuns(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
+    {
+        left = left.TrimStart('0');
+        right = right.TrimStart('0');
+
+        if (left.Length != right.Length)
+        {
+            return left.Length.CompareTo(right.Length);
+        }
+
+        return left.SequenceCompareTo(right);
+    }
 
     private static string Join(string prefix, string name) => prefix.Length == 0 ? name : $"{prefix}.{name}";
 }
