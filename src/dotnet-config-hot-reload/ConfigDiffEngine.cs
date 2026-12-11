@@ -101,15 +101,30 @@ public static class ConfigDiffEngine
             CompareValues($"{path}[{i}]", left[i], right[i], pathDepth, maxDepth, changes);
         }
 
-        // Elements beyond the shorter sequence are reported whole, with null on the missing side.
+        // Elements beyond the shorter sequence are compared against null, so complex elements are reported per property.
+        // A null element has no properties to compare, so it is reported explicitly to keep the length change visible.
         for (int i = common; i < left.Count; i++)
         {
-            changes.Add(new ConfigPropertyChange($"{path}[{i}]", left[i], null));
+            if (left[i] is null)
+            {
+                changes.Add(new ConfigPropertyChange($"{path}[{i}]", null, null));
+            }
+            else
+            {
+                CompareValues($"{path}[{i}]", left[i], null, pathDepth, maxDepth, changes);
+            }
         }
 
         for (int i = common; i < right.Count; i++)
         {
-            changes.Add(new ConfigPropertyChange($"{path}[{i}]", null, right[i]));
+            if (right[i] is null)
+            {
+                changes.Add(new ConfigPropertyChange($"{path}[{i}]", null, null));
+            }
+            else
+            {
+                CompareValues($"{path}[{i}]", null, right[i], pathDepth, maxDepth, changes);
+            }
         }
     }
 
