@@ -194,7 +194,13 @@ public static class ConfigDiffEngine
     }
 
     // Primitives, enums, decimal, DateTime(Offset), TimeSpan, Guid, Nullable<T> (boxed as its underlying type) and other structs.
-    private static bool IsLeaf(Type type) => type.IsValueType || type == typeof(string);
+    // Non-collection framework classes in the System namespaces (Uri, Version, IPAddress, CultureInfo, Type) are leaves too: their
+    // public members are framework internals, and some getters throw for valid values (a relative Uri's Host). They compare by Equals
+    // or ToString, so a changed Uri is one change at its own path.
+    private static bool IsLeaf(Type type) =>
+        type.IsValueType
+        || type == typeof(string)
+        || (!IsCollection(type) && type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)));
 
     private static bool IsCollection(Type type) => type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type);
 
